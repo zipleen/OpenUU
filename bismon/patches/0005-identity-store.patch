@@ -1,0 +1,162 @@
+diff --git a/crates/openuu-core/include/openuu_core.h b/crates/openuu-core/include/openuu_core.h
+index d6a03a5..6690de2 100644
+--- a/crates/openuu-core/include/openuu_core.h
++++ b/crates/openuu-core/include/openuu_core.h
+@@ -53,6 +53,13 @@ int32_t openuu_init_android_tls(void *jni_env, void *app_context);
+ /// Passing NULL or empty string clears the respective override. Returns 0 on success.
+ int32_t openuu_set_app_dirs(const char *config_dir, const char *cache_dir);
+ 
++/// Bismon window host (patch 0005): keep identity.json (private keys) in an app store, never in a file. Set once,
++/// before the first runtime. load: -1 = none, -2 = error, else the length (called again if larger than cap).
++/// save: 0 = saved. Both may run on any thread. Returns 0, or -1 if already set or an argument is NULL.
++typedef intptr_t (*OpenUUIdentityLoadCallback)(void *ctx, uint8_t *buf, size_t cap);
++typedef int32_t (*OpenUUIdentitySaveCallback)(void *ctx, const uint8_t *bytes, size_t len);
++int32_t openuu_set_identity_store(OpenUUIdentityLoadCallback load, OpenUUIdentitySaveCallback save, void *ctx);
++
+ OpenUURuntime *openuu_runtime_create(const char *device_name);
+ 
+ /// Create a OpenUURuntime using an explicit `config_dir` for `identity.json` (falls back to default if NULL/empty).
+diff --git a/crates/openuu-core/src/identity.rs b/crates/openuu-core/src/identity.rs
+index d2416c0..7ec7763 100644
+--- a/crates/openuu-core/src/identity.rs
++++ b/crates/openuu-core/src/identity.rs
+@@ -1,4 +1,5 @@
+ use std::collections::HashMap;
++use std::ffi::c_void;
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ use std::sync::{OnceLock, RwLock};
+@@ -210,7 +211,15 @@ impl DeviceIdentity {
+         fs::create_dir_all(&dir)?;
+         let config_path = dir.join("identity.json");
+ 
+-        if config_path.exists() {
++        if let Some(store) = identity_store() {
++            // window host: a store that can not be read stops here (fail closed). Only a stored identity that does
++            // not parse is replaced by a new one.
++            if load_from_store(store)?.is_some() {
++                if let Ok(existing) = Self::try_load_existing(&config_path) {
++                    return Ok(existing);
++                }
++            }
++        } else if config_path.exists() {
+             match Self::try_load_existing(&config_path) {
+                 Ok(existing) => return Ok(existing),
+                 Err(_) => {
+@@ -258,7 +267,7 @@ impl DeviceIdentity {
+     }
+ 
+     fn try_load_existing(config_path: &Path) -> Result<Self> {
+-        let raw = fs::read_to_string(config_path)?;
++        let raw = read_identity(config_path)?;
+         let mut cfg: DeviceConfig = serde_json::from_str(&raw)
+             .map_err(|e| OpenUUError::Crypto(format!("invalid identity.json: {e}")))?;
+         if cfg.device_id.trim().is_empty() {
+@@ -420,8 +429,8 @@ impl DeviceIdentity {
+     pub fn remove_trusted_peer(&mut self, device_id: &str) -> Result<bool> {
+         let removed_mem = self.trusted_peers.remove(device_id).is_some();
+         let mut removed_disk = false;
+-        if !self.config_path.as_os_str().is_empty() && self.config_path.exists() {
+-            let raw = fs::read_to_string(&self.config_path)?;
++        if !self.config_path.as_os_str().is_empty() && identity_exists(&self.config_path) {
++            let raw = read_identity(&self.config_path)?;
+             let mut cfg: DeviceConfig = serde_json::from_str(&raw)
+                 .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
+             removed_disk = cfg.trusted_peers.remove(device_id).is_some();
+@@ -456,8 +465,8 @@ impl DeviceIdentity {
+ 
+     fn persist_to_disk(&mut self) -> Result<()> {
+         if !self.config_path.as_os_str().is_empty() {
+-            let mut cfg = if self.config_path.exists() {
+-                fs::read_to_string(&self.config_path)
++            let mut cfg = if identity_exists(&self.config_path) {
++                read_identity(&self.config_path)
+                     .ok()
+                     .and_then(|raw| serde_json::from_str::<DeviceConfig>(&raw).ok())
+                     .unwrap_or_else(|| self.rebuild_device_config())
+@@ -500,9 +509,85 @@ impl DeviceIdentity {
+     }
+ }
+ 
++// window host (Bismon patch 0005): an optional store for identity.json, set by the app before the first runtime.
++// load(ctx, buf, cap): -1 = no identity, -2 = error, else the length (call again with a larger buffer if > cap).
++// save(ctx, bytes, len): 0 = saved. Both can run on any thread. Without a store, the file is used as upstream does.
++pub type IdentityLoadFn = unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> isize;
++pub type IdentitySaveFn = unsafe extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize) -> i32;
++
++#[derive(Clone, Copy)]
++struct IdentityStore {
++    load: IdentityLoadFn,
++    save: IdentitySaveFn,
++    ctx: usize,
++}
++
++static IDENTITY_STORE: OnceLock<IdentityStore> = OnceLock::new();
++
++fn identity_store() -> Option<IdentityStore> {
++    IDENTITY_STORE.get().copied()
++}
++
++/// Set once, before `openuu_runtime_create`. Returns 0, or -1 if a store is already set or an argument is NULL.
++#[no_mangle]
++pub unsafe extern "C" fn openuu_set_identity_store(
++    load: Option<IdentityLoadFn>,
++    save: Option<IdentitySaveFn>,
++    ctx: *mut c_void,
++) -> i32 {
++    let (Some(load), Some(save)) = (load, save) else { return -1 };
++    match IDENTITY_STORE.set(IdentityStore { load, save, ctx: ctx as usize }) {
++        Ok(()) => 0,
++        Err(_) => -1,
++    }
++}
++
++/// `Ok(None)`: the store has no identity.
++fn load_from_store(store: IdentityStore) -> std::io::Result<Option<String>> {
++    let mut buf = vec![0u8; 64 * 1024];
++    for _ in 0..3 {
++        let n = unsafe { (store.load)(store.ctx as *mut c_void, buf.as_mut_ptr(), buf.len()) };
++        match n {
++            -1 => return Ok(None),
++            n if n < 0 => return Err(std::io::Error::other("identity store: load failed")),
++            n if n as usize > buf.len() => buf.resize(n as usize, 0),
++            n => {
++                buf.truncate(n as usize);
++                return String::from_utf8(buf)
++                    .map(Some)
++                    .map_err(|_| std::io::Error::other("identity store: not UTF-8"));
++            }
++        }
++    }
++    Err(std::io::Error::other("identity store: size keeps changing"))
++}
++
++fn identity_exists(path: &Path) -> bool {
++    match identity_store() {
++        // An error counts as "exists": the read fails after that, and a new identity is never saved over a
++        // Keychain item that could not be read.
++        Some(store) => !matches!(load_from_store(store), Ok(None)),
++        None => path.exists(),
++    }
++}
++
++fn read_identity(path: &Path) -> std::io::Result<String> {
++    match identity_store() {
++        Some(store) => load_from_store(store)?
++            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no identity in store")),
++        None => fs::read_to_string(path),
++    }
++}
++
+ fn write_identity_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
+     use std::io::Write;
+ 
++    if let Some(store) = identity_store() {
++        // window host: the app keeps the identity (private keys) in the Keychain, never in a file.
++        let ok = unsafe { (store.save)(store.ctx as *mut c_void, serialized.as_ptr(), serialized.len()) } == 0;
++        return if ok { Ok(()) } else { Err(std::io::Error::other("identity store: save failed")) };
++    }
++
+     if let Some(parent) = path.parent() {
+         if !parent.as_os_str().is_empty() {
+             fs::create_dir_all(parent)?;

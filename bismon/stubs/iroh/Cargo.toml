@@ -1,0 +1,9 @@
+[package]
+name = "iroh"
+version = "1.5.0"
+edition = "2021"
+license = "MIT"
+description = "Offline stand-in for iroh: real key types from iroh-base, no networking"
+
+[dependencies]
+iroh-base = { version = "=1.5.0", features = ["key", "relay"] }

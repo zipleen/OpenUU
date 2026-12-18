@@ -1,0 +1,36 @@
+diff --git a/crates/openuu-core/src/ffi.rs b/crates/openuu-core/src/ffi.rs
+index 797bb8d..43dbe04 100644
+--- a/crates/openuu-core/src/ffi.rs
++++ b/crates/openuu-core/src/ffi.rs
+@@ -2181,6 +2181,31 @@ pub unsafe extern "C" fn openuu_start_host(
+                 incoming.refuse();
+                 break;
+             }
++            // window host: before any handshake, drop a peer without an internal address (no answer). Allowed: private
++            // IPv4 on any subnet (other VLANs, a site-to-site VPN, WireGuard), link-local, 100.64/10 (a tailnet) and IPv6
++            // unique local or link-local. Public addresses and the fake-IP range of proxies may not connect.
++            let peer_ip = match incoming.remote_address().ip() {
++                std::net::IpAddr::V6(v6) => v6
++                    .to_ipv4_mapped()
++                    .map(std::net::IpAddr::V4)
++                    .unwrap_or(std::net::IpAddr::V6(v6)),
++                other => other,
++            };
++            let private_lan = match peer_ip {
++                std::net::IpAddr::V4(v4) => {
++                    v4.is_loopback()
++                        || v4.is_link_local() // a cable between two Macs
++                        || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1])) // tailnet (CGNAT)
++                        || (v4.is_private() && !crate::wan::is_unusable_direct_ip(peer_ip))
++                }
++                std::net::IpAddr::V6(v6) => {
++                    v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
++                }
++            };
++            if !private_lan {
++                incoming.ignore();
++                continue;
++            }
+             let Ok(permit) = Arc::clone(&lan_handshake_sem).try_acquire_owned() else {
+                 incoming.refuse();
+                 continue;

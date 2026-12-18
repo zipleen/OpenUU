@@ -1,0 +1,15 @@
+diff --git a/apps/macos/Sources/OpenUUApp/Host/InputInjector.swift b/apps/macos/Sources/OpenUUApp/Host/InputInjector.swift
+index 7f886b5..4ded73f 100644
+--- a/apps/macos/Sources/OpenUUApp/Host/InputInjector.swift
++++ b/apps/macos/Sources/OpenUUApp/Host/InputInjector.swift
+@@ -1566,6 +1566,10 @@ final class InputInjector: @unchecked Sendable {
+                let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
+                 Self.applyModifierFlags([], to: down)
+                 Self.applyModifierFlags([], to: up)
++                // Bismon: text never carries Fn (Globe). An Fn bit left in the private source's state (from an arrow
++                // or function key) made the system read the text as Globe+E (emoji) or Globe+D (dictation).
++                down.flags.remove(.maskSecondaryFn)
++                up.flags.remove(.maskSecondaryFn)
+                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                 if silentMode {

@@ -1,0 +1,23 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index aa26091..187838a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,6 +6,7 @@ members = [
+     "crates/openuu-coord",
+ ]
+ exclude = [
++    "bismon/stubs",
+     "crates/openuu-web",
+     "crates/openuu-linux",
+ ]
+@@ -15,3 +16,10 @@ version = "0.12.3"
+ edition = "2021"
+ license = "MIT"
+ repository = "https://github.com/onekb/OpenUU"
++
++# Bismon window host: stand-ins for every dependency that talks to the internet (bismon/stubs, see bismon/UPGRADING.md).
++[patch.crates-io]
++iroh = { path = "bismon/stubs/iroh" }
++str0m = { path = "bismon/stubs/str0m" }
++reqwest = { path = "bismon/stubs/reqwest" }
++libadb = { path = "bismon/stubs/libadb" }

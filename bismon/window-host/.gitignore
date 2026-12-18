@@ -1,0 +1,5 @@
+# Copies of upstream files, made by build.sh
+/Sources/BismonWindowHost/Upstream/
+/.build/
+/.swiftpm/
+/Sources/COpenUUCore/openuu_core.h

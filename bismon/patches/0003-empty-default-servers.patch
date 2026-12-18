@@ -1,0 +1,65 @@
+diff --git a/crates/openuu-core/src/identity.rs b/crates/openuu-core/src/identity.rs
+index 3896984..d2416c0 100644
+--- a/crates/openuu-core/src/identity.rs
++++ b/crates/openuu-core/src/identity.rs
+@@ -20,9 +20,9 @@ fn default_true() -> bool {
+     true
+ }
+ 
+-pub const DEFAULT_COORD_URL: &str = "https://openuu.1kb.ren";
+-pub const DEFAULT_RELAY_URL: &str = "https://openuu-relay.1kb.ren";
+-pub const DEFAULT_RELAY_AUTH_TOKEN: &str = "openuu-public-relay-fair-use";
++pub const DEFAULT_COORD_URL: &str = "";
++pub const DEFAULT_RELAY_URL: &str = "";
++pub const DEFAULT_RELAY_AUTH_TOKEN: &str = "";
+ 
+ fn default_coord_url() -> String {
+     DEFAULT_COORD_URL.to_string()
+diff --git a/crates/openuu-core/src/updater.rs b/crates/openuu-core/src/updater.rs
+index d8d4f0c..42c2e74 100644
+--- a/crates/openuu-core/src/updater.rs
++++ b/crates/openuu-core/src/updater.rs
+@@ -6,11 +6,9 @@ use serde::{Deserialize, Serialize};
+ use crate::error::{OpenUUError, Result};
+ 
+ pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+-pub const GITHUB_LATEST_RELEASE_API: &str =
+-    "https://api.github.com/repos/onekb/OpenUU/releases/latest";
+-pub const GITHUB_RELEASES_LIST_API: &str =
+-    "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15";
+-pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/onekb/OpenUU/releases/latest";
++pub const GITHUB_LATEST_RELEASE_API: &str = "";
++pub const GITHUB_RELEASES_LIST_API: &str = "";
++pub const GITHUB_RELEASES_PAGE: &str = "";
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+ #[serde(rename_all = "lowercase")]
+diff --git a/crates/openuu-core/src/wan.rs b/crates/openuu-core/src/wan.rs
+index 6a12b87..0b7a9e3 100644
+--- a/crates/openuu-core/src/wan.rs
++++ b/crates/openuu-core/src/wan.rs
+@@ -28,7 +28,7 @@ pub const DEFAULT_IROH_HOST_PORT: u16 = 39482;
+ pub const UNIFIED_AUTH_OR_CODE_ERR: &str = "设备代码不存在或访问密码错误";
+ pub const RATE_LIMIT_ERR: &str = "尝试次数过多，请稍后再试";
+ 
+-const OPENUU_STUN: &str = "openuu-relay.1kb.ren:3478";
++const OPENUU_STUN: &str = "";
+ 
+ /// Shared by the native endpoint and the browser-facing WebRTC host.
+ /// Opt in at build time for isolated tests on both peers. No third-party
+@@ -38,14 +38,7 @@ pub(crate) const STUN_SERVERS: &[&str] = match option_env!("OPENUU_STUN_MODE") {
+     Some(mode) if !matches!(mode.as_bytes(), b"auto" | b"") => {
+         panic!("OPENUU_STUN_MODE must be auto or self-hosted")
+     }
+-    _ => &[
+-        "stun.chat.bilibili.com:3478",
+-        "stun.cloudflare.com:3478",
+-        "stun.relay.metered.ca:80",
+-        "stun.douyucdn.cn:18000",
+-        "stun.sipgate.net:10000",
+-        OPENUU_STUN,
+-    ],
++    _ => &[],
+ };
+ mod interface;
+ pub(crate) use interface::{bound_route_stale, local_virtual_interface_ips};

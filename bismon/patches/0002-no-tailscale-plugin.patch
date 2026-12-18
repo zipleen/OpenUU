@@ -1,0 +1,21 @@
+diff --git a/crates/openuu-core/src/tailscale.rs b/crates/openuu-core/src/tailscale.rs
+index b32c5b2..85b22ca 100644
+--- a/crates/openuu-core/src/tailscale.rs
++++ b/crates/openuu-core/src/tailscale.rs
+@@ -450,7 +450,7 @@ impl Network {
+ 
+ #[cfg(any(target_os = "macos", windows))]
+ pub async fn client(ip: IpAddr) -> io::Result<Option<Endpoint>> {
+-    if !ts_socket::tail_ip(ip) {
++    if true || !ts_socket::tail_ip(ip) { // window host: no Tailscale plugin
+         return Ok(None);
+     }
+     let n = current();
+@@ -478,6 +478,7 @@ impl Host {
+         }
+     }
+     pub async fn accept(&mut self) -> quinn::Incoming {
++        std::future::pending::<()>().await; // window host: no Tailscale plugin
+         loop {
+             let path = self.changes.borrow_and_update().socket.clone();
+             if self.endpoint.as_ref().map(|(p, _)| p) != path.as_ref() {

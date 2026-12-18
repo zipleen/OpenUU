@@ -1,0 +1,8 @@
+[package]
+name = "str0m"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+rust-crypto = []

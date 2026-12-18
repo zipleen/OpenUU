@@ -1,0 +1,97 @@
+diff --git a/apps/macos/Sources/OpenUUApp/App/OpenUUApp.swift b/apps/macos/Sources/OpenUUApp/App/OpenUUApp.swift
+index 9530986..e91c1df 100644
+--- a/apps/macos/Sources/OpenUUApp/App/OpenUUApp.swift
++++ b/apps/macos/Sources/OpenUUApp/App/OpenUUApp.swift
+@@ -371,12 +371,12 @@ final class AppState: ObservableObject {
+     @Published var coordStatusText: String = L10n.t("host.not_listening")
+     private var rawCoordStatus: String = ""
+     @Published var trustedPeers: [TrustedPeerModel] = []
+-    static let defaultRelayToken = "openuu-public-relay-fair-use"
++    static let defaultRelayToken = ""
+ 
+-    @Published var wanCoordURL: String = "https://openuu.1kb.ren"
+-    @Published var wanRelayURL: String = "https://openuu-relay.1kb.ren"
++    @Published var wanCoordURL: String = ""
++    @Published var wanRelayURL: String = ""
+     @Published var wanRelayAuthToken: String = AppState.defaultRelayToken
+-    @Published var wanEnablePublicFallback: Bool = true
++    @Published var wanEnablePublicFallback: Bool = false
+     @Published var wanAllowInsecureTLS: Bool = false
+     @Published private(set) var wanAllowDirectInterface = false
+     @Published private(set) var wanAllowCrossSubnetLan = false
+@@ -436,7 +436,7 @@ final class AppState: ObservableObject {
+         OpenUULogger.shared.info("APP", "launched version=\(AppVersion.display) multiHost=true scheme=\(captureScheme.rawValue) fps=\(targetFPS)")
+ 
+         updater.coordURLProvider = { [weak self] in
+-            self?.wanCoordURL ?? "https://openuu.1kb.ren"
++            self?.wanCoordURL ?? ""
+         }
+         updater.onLog = { [weak self] msg in
+             self?.statusLog = msg
+@@ -452,7 +452,7 @@ final class AppState: ObservableObject {
+         }.store(in: &updaterCancellables)
+ 
+         communityFeed.coordURLProvider = { [weak self] in
+-            self?.wanCoordURL ?? "https://openuu.1kb.ren"
++            self?.wanCoordURL ?? ""
+         }
+         communityFeed.objectWillChange.sink { [weak self] _ in
+             self?.objectWillChange.send()
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift b/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
+index 2fd1fc6..be29785 100644
+--- a/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
++++ b/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
+@@ -226,9 +226,9 @@ private struct GithubAssetDTO: Decodable {
+ 
+ @MainActor
+ final class AppUpdater: NSObject, ObservableObject {
+-    static let githubLatestAPI = "https://api.github.com/repos/onekb/OpenUU/releases/latest"
+-    static let githubReleasesListAPI = "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15"
+-    static let githubReleasesPage = "https://github.com/onekb/OpenUU/releases/latest"
++    static let githubLatestAPI = ""
++    static let githubReleasesListAPI = ""
++    static let githubReleasesPage = ""
+ 
+     private enum PrefKey {
+         static let checkPolicy = "openuu.updater.policy"
+@@ -384,7 +384,7 @@ final class AppUpdater: NSObject, ObservableObject {
+         defer { isChecking = false }
+ 
+         let activeChannel = channel
+-        let coordBase = (coordURLProvider?() ?? "https://openuu.1kb.ren")
++        let coordBase = (coordURLProvider?() ?? "")
+             .trimmingCharacters(in: .whitespacesAndNewlines)
+             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+ 
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift b/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
+index b86daa2..c23b435 100644
+--- a/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
++++ b/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
+@@ -277,10 +277,10 @@ final class CommunityFeedManager: ObservableObject {
+         let envOverride = ProcessInfo.processInfo.environment["OPENUU_COMMUNITY_URL"]?
+             .trimmingCharacters(in: .whitespacesAndNewlines)
+             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+-        let coordBase = (coordURLProvider?() ?? "https://openuu.1kb.ren")
++        let coordBase = (coordURLProvider?() ?? "")
+             .trimmingCharacters(in: .whitespacesAndNewlines)
+             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+-        let baseURL = (envOverride?.isEmpty == false ? envOverride! : (coordBase.isEmpty ? "https://openuu.1kb.ren" : coordBase))
++        let baseURL = (envOverride?.isEmpty == false ? envOverride! : coordBase)
+ 
+         var comps = URLComponents(string: "\(baseURL)/v1/community")
+         var queryItems = [URLQueryItem(name: "lang", value: lang)]
+diff --git a/apps/macos/Sources/OpenUUApp/Views/SettingsAndNetworkViews.swift b/apps/macos/Sources/OpenUUApp/Views/SettingsAndNetworkViews.swift
+index 3b8d57c..44ff754 100644
+--- a/apps/macos/Sources/OpenUUApp/Views/SettingsAndNetworkViews.swift
++++ b/apps/macos/Sources/OpenUUApp/Views/SettingsAndNetworkViews.swift
+@@ -448,8 +448,8 @@ struct NetworkAndLogsView: View {
+                             .toggleStyle(.checkbox)
+                         Spacer()
+                         Button(L10n.t("net.use_public_btn")) {
+-                            state.wanCoordURL = "https://openuu.1kb.ren"
+-                            state.wanRelayURL = "https://openuu-relay.1kb.ren"
++                            state.wanCoordURL = ""
++                            state.wanRelayURL = ""
+                             state.wanRelayAuthToken = AppState.defaultRelayToken
+                             state.wanEnablePublicFallback = true
+                             state.wanAllowInsecureTLS = false

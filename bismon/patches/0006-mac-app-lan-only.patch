@@ -1,0 +1,120 @@
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift b/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
+index f8b2364..2fd1fc6 100644
+--- a/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
++++ b/apps/macos/Sources/OpenUUApp/Shared/AppUpdater.swift
+@@ -316,6 +316,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     func startScheduledChecks() {
++        guard !LanOnly.enabled else { return }
+         dailyTimer?.invalidate()
+         // Check every 6 hours whether >= 24h has elapsed since last check
+         dailyTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+@@ -372,6 +373,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     func checkForUpdates(manual: Bool, suppressPopup: Bool = false) async {
++        guard !LanOnly.enabled else { return }
+         guard !isChecking else { return }
+         isChecking = true
+         lastCheckErrorMessage = nil
+@@ -521,6 +523,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     func openReleaseInBrowser() {
++        guard !LanOnly.enabled else { return }
+         let target = releaseInfo?.downloadURL.isEmpty == false
+             ? releaseInfo!.downloadURL
+             : (releaseInfo?.htmlURL ?? Self.githubReleasesPage)
+@@ -537,6 +540,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     private static func probeMirror(_ mirror: DownloadMirror, userAgent: String) async -> (DownloadMirror, Double, Int)? {
++        guard !LanOnly.enabled else { return nil }
+         guard let url = URL(string: mirror.url) else { return nil }
+         let cfg = URLSessionConfiguration.ephemeral
+         cfg.timeoutIntervalForRequest = 5
+@@ -610,6 +614,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     func performOneClickUpdate() {
++        guard !LanOnly.enabled else { return }
+         guard let info = releaseInfo, !installPhase.isBusy else { return }
+         let baseMirrors: [DownloadMirror] = info.downloadMirrors.isEmpty
+             ? (info.downloadURL.isEmpty ? [] : [DownloadMirror(id: "default", label: "Default", url: info.downloadURL)])
+@@ -666,6 +671,7 @@ final class AppUpdater: NSObject, ObservableObject {
+     }
+ 
+     private func downloadDMGWithProgress(from url: URL, expectedSha256: String) async throws -> URL {
++        if LanOnly.enabled { throw URLError(.notConnectedToInternet) }
+         let tempDest = FileManager.default.temporaryDirectory
+             .appendingPathComponent("OpenUU-Update-\(UUID().uuidString).dmg")
+ 
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/BismonLanOnly.swift b/apps/macos/Sources/OpenUUApp/Shared/BismonLanOnly.swift
+new file mode 100644
+index 0000000..10a0192
+--- /dev/null
++++ b/apps/macos/Sources/OpenUUApp/Shared/BismonLanOnly.swift
+@@ -0,0 +1,6 @@
++/// Bismon: this build talks to the local network only. Every internet feature of the app (update check, update download,
++/// community feed and its pictures, Tailscale download) returns at once while this is true. The core has its own
++/// switches in bismon/patches. Set to false to get the upstream behaviour.
++enum LanOnly {
++    static let enabled = true
++}
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift b/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
+index 8719ba8..b86daa2 100644
+--- a/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
++++ b/apps/macos/Sources/OpenUUApp/Shared/CommunityFeedManager.swift
+@@ -234,6 +234,7 @@ final class CommunityFeedManager: ObservableObject {
+     }
+ 
+     func refreshIfStale() async {
++        guard !LanOnly.enabled else { return }
+         if let last = lastFetchMonotonic {
+             guard Date().timeIntervalSince(last) >= effectiveRefreshIntervalSec else { return }
+         }
+@@ -244,6 +245,7 @@ final class CommunityFeedManager: ObservableObject {
+     /// Each client counts down from its own launch time (with a small random startup delay),
+     /// ensuring global clients do not refresh at the same wall-clock second.
+     func startScheduledRefresh() {
++        guard !LanOnly.enabled else { return }
+         refreshLoopTask?.cancel()
+         refreshLoopTask = Task { @MainActor [weak self] in
+             // Spread initial fetch slightly (1.5s–4.5s) after launch so UI renders immediately
+@@ -267,6 +269,7 @@ final class CommunityFeedManager: ObservableObject {
+     }
+ 
+     func refresh(force: Bool = false) async {
++        guard !LanOnly.enabled else { return }
+         guard !isLoading else { return }
+         let lang = L10n.current.rawValue
+         activeLangCode = lang
+@@ -347,6 +350,7 @@ final class RemoteImageLoader: ObservableObject {
+     private var loadTask: Task<Void, Never>?
+ 
+     func load(urlString: String?, forceReload: Bool = false) {
++        guard !LanOnly.enabled else { return }
+         loadTask?.cancel()
+         image = nil
+         didFail = false
+diff --git a/apps/macos/Sources/OpenUUApp/Shared/TailscaleProvider.swift b/apps/macos/Sources/OpenUUApp/Shared/TailscaleProvider.swift
+index 0513947..bef9a07 100644
+--- a/apps/macos/Sources/OpenUUApp/Shared/TailscaleProvider.swift
++++ b/apps/macos/Sources/OpenUUApp/Shared/TailscaleProvider.swift
+@@ -145,6 +145,7 @@ final class TailscaleProvider: ObservableObject {
+     }
+ 
+     func start(endpoint: String, send: @escaping (String) -> Void) {
++        guard !LanOnly.enabled else { return }
+         self.endpoint = endpoint
+         self.send = send
+         select(mode)
+@@ -342,6 +343,7 @@ final class TailscaleProvider: ObservableObject {
+     }
+ 
+     func install(from url: URL) async {
++        guard !LanOnly.enabled else { return }
+         guard let manifest, !busy else { return }
+         busy = true
+         defer { busy = false }

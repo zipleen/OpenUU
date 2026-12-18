@@ -1,0 +1,4 @@
+module COpenUUCore {
+    header "openuu_core.h"
+    export *
+}

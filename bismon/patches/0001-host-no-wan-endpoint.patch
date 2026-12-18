@@ -1,0 +1,13 @@
+diff --git a/crates/openuu-core/src/ffi.rs b/crates/openuu-core/src/ffi.rs
+index e4663f6..797bb8d 100644
+--- a/crates/openuu-core/src/ffi.rs
++++ b/crates/openuu-core/src/ffi.rs
+@@ -2265,7 +2265,7 @@ pub unsafe extern "C" fn openuu_start_host(
+ 
+     // 2. Spawn WAN Iroh P2P/Relay Endpoint + HK Coordinator Heartbeat loop (only when bind_port > 0, i.e. real app/CLI host)
+     rt.stop_host_wan_signal_and_release_lease();
+-    if bind_port > 0 {
++    if false && bind_port > 0 { // window host: LAN only, no WAN endpoint
+         let (stop_tx, mut stop_rx) = watch::channel(false);
+         if let Ok(mut tx_guard) = rt.host_stop_tx.lock() {
+             *tx_guard = Some(stop_tx);

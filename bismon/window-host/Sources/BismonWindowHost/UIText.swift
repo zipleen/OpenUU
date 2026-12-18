@@ -1,0 +1,52 @@
+import Foundation
+
+/// All text of the menu bar panel.
+enum UIText {
+    static let sharing = "Share windows of this Mac"
+    static let off = "Off"
+    static let working = "Please wait…"
+    static let waiting = "Ready. No device is connected."
+    static let address = "Address"
+    static let noAddress = "No local network"
+    static let port = "Port"
+    static let portHint = "1024 to 65535. Press Return to change it."
+    static let password = "Password"
+    static let show = "Show"
+    static let hide = "Hide"
+    static let newPassword = "New Password"
+    static let newPasswordHint = "A new password disconnects the device. Trusted devices connect without a password."
+    static let disconnect = "Disconnect"
+    static let trustedDevices = "Trusted devices"
+    static let noTrustedDevices = "A device is trusted after its first login."
+    static let remove = "Remove"
+    static let hideWindows = "Hide shared windows on this Mac"
+    static let hideWindowsHint = "Moves them to a display that does not exist. They come back when sharing ends."
+    static let shareClipboard = "Share the clipboard"
+    static let shareSound = "Send sound"
+    static let muteMac = "Mute this Mac during a session"
+    static let sendNotifications = "Send notifications"
+    static let options = "Options"
+    static let openAtLogin = "Open at login"
+    static let approveLogin = "Allow it in System Settings, General, Login Items."
+    static let quit = "Quit"
+
+    static let permissions = "Permissions"
+    static let screenRecording = "Screen Recording"
+    static let screenRecordingHint = "To send the windows."
+    static let accessibility = "Accessibility"
+    static let accessibilityHint = "For mouse and keyboard, and to move windows."
+    static let openSettings = "Open Settings"
+    static let checkAgain = "Check Again"
+    static let permissionHint = "If a permission is on but not found here, quit the app and open it again."
+
+    static let needPermissions = "Sharing starts when both permissions are on."
+    static let notStarted = "Sharing did not start. Another app can be using this port."
+    static let keychainFailed = "The password can not be read from or saved in the Keychain. Try New Password."
+    static let wrongPassword = "A device used a wrong password."
+    static let tooManyTries = "A device is blocked for a while: too many wrong passwords."
+    static let notLocal = "A device was refused because it is not on the local network."
+    static let hidingFailed = "The windows can not be hidden on this Mac. They are shared in place."
+    static let loginItemFailed = "Open at login did not change."
+
+    static func connected(_ name: String) -> String { "Connected: \(name)" }
+}
