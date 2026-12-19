@@ -17,6 +17,15 @@ nothing of OpenUU's internet code.
   no calls to OpenUU's servers. `check-network.sh` records every socket of the running app to prove it.
 - A new device needs the password that the app shows. Bismon confirms the host's fingerprint before it sends the password.
 
+## Closing menus
+
+When a menu or popover closes, macOS fades it out. The video has no transparency, so a fading menu showed in Bismon
+as a white box for a moment. Bismon Window Host stops sending a menu's picture as soon as its fade starts, and tells
+Bismon at once that the menu is closed (patch `0010`). The log shows `popover fade out win=...` each time.
+
+To test: share Safari or Notes, open a context menu in Bismon, choose an item or press Escape. The menu goes away at
+once, with no white box.
+
 ## Get it
 
 Download `Bismon-Window-Host-<version>.dmg` from the releases of this repository, open it and drag the app to

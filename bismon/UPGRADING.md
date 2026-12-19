@@ -19,6 +19,12 @@ other file without a conflict.
      rewrites `Cargo.lock` at the first build; the lock change is not a patch, so it never conflicts.
   8. `0008` the macOS app has no default coordination or relay server, no relay token, and no public fallback; the update
      and feed URLs are empty.
+  9. `0009` text typed from Bismon never carries the Fn (Globe) key.
+  10. `0010` a closing menu or popover leaves at once. macOS fades it out by lowering its window alpha (1 to 0 in about
+     200 ms); H.264 has no alpha, so the client saw it turn white before it went. The capture engine reads the
+     window's alpha for each popover frame and drops the frames once the alpha falls below the highest alpha seen;
+     the manager then takes the popover out of the window list at once. A display fix, not a network change; a
+     candidate for an upstream pull request.
 - `stubs/` : the stand-in crates. When a new upstream release calls a method that a stand-in does not have, the build
   fails with "no method named ..."; add that method to the stand-in as a call that does nothing.
 - `window-host/` : **Bismon Window Host**, the small menu bar app that is the server we release. It compiles upstream's

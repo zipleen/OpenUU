@@ -1,0 +1,140 @@
+diff --git a/apps/macos/Sources/OpenUUApp/Host/MultiWindowCaptureManager.swift b/apps/macos/Sources/OpenUUApp/Host/MultiWindowCaptureManager.swift
+index 23d09c6..b59a7d8 100644
+--- a/apps/macos/Sources/OpenUUApp/Host/MultiWindowCaptureManager.swift
++++ b/apps/macos/Sources/OpenUUApp/Host/MultiWindowCaptureManager.swift
+@@ -79,6 +79,9 @@ final class MultiWindowCaptureManager {
+     private var wakeRecoveryTask: Task<Void, Never>?
+     private var screensCurrentlyAsleep = false
+     private var lastTopology: [WindowTopologyItem] = []
++    /// Bismon: floating popovers that macOS is closing (alpha fading to 0), with the alpha they had before the fade.
++    /// They leave the topology at once instead of when the window is gone, which can be up to one poll (750 ms) later.
++    private var fadingPopoverPeakAlpha: [UInt32: Double] = [:]
+ 
+     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
+     var onEncodedAudio: ((_ codec: UInt8, _ flags: UInt8, _ channels: UInt8, _ sampleRate: UInt32, _ ptsUS: UInt64, _ data: Data) -> Void)?
+@@ -797,6 +800,7 @@ final class MultiWindowCaptureManager {
+         isStartingFullDesktop = false
+         lastFullDesktopStartedAt = 0
+         windowIconStates.removeAll()
++        fadingPopoverPeakAlpha.removeAll()
+         lastTopology = []
+     }
+ 
+@@ -833,6 +837,14 @@ final class MultiWindowCaptureManager {
+                 }
+             }
+         }
++        engine.onFloatingPopoverFadeOut = { [weak self, weak engine] winID, peakAlpha in
++            Task { @MainActor [weak self, weak engine] in
++                guard let self, let engine, self.engines[winID] === engine else { return }
++                self.fadingPopoverPeakAlpha[winID] = peakAlpha
++                self.lastCGWindowSignature.removeAll()
++                await self.syncAppWindows(forcePublish: false)
++            }
++        }
+         engine.onStreamStopped = { [weak self, weak engine] winID, _ in
+             Task { @MainActor [weak self, weak engine] in
+                 guard let self, let engine, self.engines[winID] === engine else { return }
+@@ -893,6 +905,13 @@ final class MultiWindowCaptureManager {
+             }
+             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+             guard layer >= 0 && layer < Self.maxCapturablePopoverLayer else { continue }
++            // Bismon: a popover that is fading out is not visible. Shown again at its earlier alpha: visible again.
++            if layer > 0, let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
++               let peak = fadingPopoverPeakAlpha[wid] {
++                let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
++                if alpha < peak - ScreenCaptureEngine.popoverFadeTolerance { continue }
++                fadingPopoverPeakAlpha.removeValue(forKey: wid)
++            }
+             guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                   let rect = CGRect(dictionaryRepresentation: boundsDict) else {
+                 continue
+@@ -1519,6 +1538,7 @@ final class MultiWindowCaptureManager {
+         // popovers / emoji pickers / animated sticker hover previews / context menus (layer 1..400).
+         let existingIDsOnHost = Set(content.windows.map(\.windowID)).union(openAXWindowIDs).union(offSpaceCGWindowIDs)
+         suppressedWindows = suppressedWindows.filter { existingIDsOnHost.contains($0.key) }
++        fadingPopoverPeakAlpha = fadingPopoverPeakAlpha.filter { existingIDsOnHost.contains($0.key) }
+ 
+         if !suppressedWindows.isEmpty {
+             let zOrderRank = currentNormalWindowZOrder()
+@@ -1604,6 +1624,7 @@ final class MultiWindowCaptureManager {
+ 
+         let appWindows = content.windows.filter { win in
+             guard suppressedWindows[win.windowID] == nil else { return false }
++            guard fadingPopoverPeakAlpha[win.windowID] == nil else { return false }
+             let isNormal = isNormalAppWindow(win)
+             let isOnCurrentSpace = visibleOnScreenIDs.isEmpty || visibleOnScreenIDs.contains(win.windowID)
+             let isOpenOnAnotherSpace = isNormal &&
+diff --git a/apps/macos/Sources/OpenUUApp/Host/ScreenCaptureEngine.swift b/apps/macos/Sources/OpenUUApp/Host/ScreenCaptureEngine.swift
+index d329549..40db788 100644
+--- a/apps/macos/Sources/OpenUUApp/Host/ScreenCaptureEngine.swift
++++ b/apps/macos/Sources/OpenUUApp/Host/ScreenCaptureEngine.swift
+@@ -314,6 +314,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
+     private var streamPaused: Bool = false
+     private var isNativeMenuPopover: Bool = false
+     private var hasDetectedAlphaTrim: Bool = false
++    // Bismon: macOS closes a menu or popover by lowering its window alpha to 0 over about 200 ms. H.264 has no alpha,
++    // so each of those frames reached the client flattened onto white. A popover whose alpha falls below the highest
++    // alpha seen for it is closing: its frames are dropped and `onFloatingPopoverFadeOut` tells the manager.
++    private var peakPopoverAlpha: Double = 0
++    private var popoverFadingOut = false
+     var captureScaleFactor: CGFloat = 2.0
+     var dynamicResolutionEnabled: Bool = true
+     var networkTier: StreamNetworkTier = .lan {
+@@ -362,6 +367,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
+     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
+     var onContentInsetDetected: ((_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
+     var onStreamStopped: ((_ windowID: UInt32, _ errorDescription: String) -> Void)?
++    /// Bismon: called once (on the capture queue) when a floating popover starts to fade out. `peakAlpha` is the
++    /// highest alpha seen for the window before the fade.
++    var onFloatingPopoverFadeOut: ((_ windowID: UInt32, _ peakAlpha: Double) -> Void)?
+ 
+     /// Ensures small floating popovers/context menus meet hardware H.264/HEVC encoder & decoder minimum dimensions.
+     private func normalizedEncodeDimensions(width: Int, height: Int, isPopover: Bool) -> (w: Int, h: Int) {
+@@ -598,6 +606,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
+         self.targetWindowID = window.windowID
+         self.currentFPS = fps
+         self.isFloatingPopover = treatAsFloatingPopover ?? (window.windowLayer > 0)
++        self.peakPopoverAlpha = 0
++        self.popoverFadingOut = false
+         // Native macOS context/popup menus (`NSMenu`, `kCGPopUpMenuWindowLevel` == 101) use `NSVisualEffectView`
+         // (`CABackdropLayer`) without custom outer transparent shadow margins. Capturing them with
+         // `shouldBeOpaque = true` ensures ScreenCaptureKit renders an opaque system menu material in both
+@@ -1520,6 +1530,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
+         encodeCapturedSampleBuffer(sampleBuffer, ignoreIdleStatus: false)
+     }
+ 
++    /// Bismon: reads the window's alpha from WindowServer. `true` while it is below the highest alpha seen for this
++    /// window (fade out). A window that comes back to that alpha (shown again) is captured again.
++    private func isPopoverFadingOut() -> Bool {
++        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], targetWindowID) as? [[String: Any]])?.first,
++              let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue else {
++            return false
++        }
++        if alpha > peakPopoverAlpha { peakPopoverAlpha = alpha }
++        let fading = alpha < peakPopoverAlpha - Self.popoverFadeTolerance
++        if fading && !popoverFadingOut {
++            OpenUULogger.shared.info("CAPTURE", "popover fade out win=\(targetWindowID) alpha=\(alpha) peak=\(peakPopoverAlpha): frames stopped")
++            onFloatingPopoverFadeOut?(targetWindowID, peakPopoverAlpha)
++        }
++        popoverFadingOut = fading
++        return fading
++    }
++
++    /// Bismon: an alpha drop smaller than this is not a fade (the first step of the menu fade is about 0.14).
++    static let popoverFadeTolerance: Double = 0.02
++
+     private func encodeCapturedSampleBuffer(_ sampleBuffer: CMSampleBuffer, ignoreIdleStatus: Bool) {
+         guard !streamPaused else { return }
+         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+@@ -1537,6 +1567,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
+             return
+         }
+ 
++        if isFloatingPopover && isPopoverFadingOut() {
++            return
++        }
++
+         // Briefly skip old-size frames right after a live capture reconfiguration,
+         // but NEVER drop indefinitely on 1x external monitors where SCStream delivers native 1x buffers!
+         if resizeDropBudget > 0 && expectedCaptureWidth > 0 && expectedCaptureHeight > 0 {
