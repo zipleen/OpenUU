@@ -8,17 +8,18 @@ struct PanelView: View {
 
     @State private var showsPassword = false
     @State private var portDraft = HostController.defaultPort
+    @State private var contentHeight: CGFloat = 600
     @State private var networksDraft: String?
     @State private var networksProblem: String?
 
     var body: some View {
-        // A small display has no room for the whole panel.
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }
+        // The window of a menu bar item takes the size of its content, and a scroll view alone has no height. So it gets
+        // the height of the content, or of the display if that is smaller.
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(width: 340)
-        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 20)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 340, height: min(contentHeight, (NSScreen.main?.visibleFrame.height ?? 900) - 20))
         .onAppear {
             portDraft = host.port
             showsPassword = false
