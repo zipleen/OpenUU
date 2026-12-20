@@ -15,9 +15,12 @@ let package = Package(
     products: [.executable(name: "BismonWindowHost", targets: ["BismonWindowHost"])],
     targets: [
         .systemLibrary(name: "COpenUUCore", path: "Sources/COpenUUCore"),
+        // No upstream code and no core, so `swift test` covers it.
+        .target(name: "NetworkRules", path: "Sources/NetworkRules"),
+        .testTarget(name: "NetworkRulesTests", dependencies: ["NetworkRules"], path: "Tests/NetworkRulesTests"),
         .executableTarget(
             name: "BismonWindowHost",
-            dependencies: ["COpenUUCore"],
+            dependencies: ["COpenUUCore", "NetworkRules"],
             path: "Sources/BismonWindowHost",
             linkerSettings: [
                 .unsafeFlags(["-L\(coreLibraryFolder)", "-lopenuu_core"]),

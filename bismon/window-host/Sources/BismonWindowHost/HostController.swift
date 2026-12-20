@@ -3,6 +3,7 @@ import Combine
 import COpenUUCore
 import CoreGraphics
 import Foundation
+import NetworkRules
 
 /// The host: the only part of upstream's `App/OpenUUApp.swift` (class `AppState`) that a server needs. The order of
 /// the steps follows upstream, so that stock OpenUU clients work. When the pin moves, compare with `setupHostCallbacks`,
@@ -17,6 +18,8 @@ final class HostController: ObservableObject {
         static let sound = "sendSound"
         static let muteMac = "muteMac"
         static let notifications = "sendNotifications"
+        static let networks = "allowedNetworks"
+        static let asksForNewDevices = "askForNewDevices"
     }
 
     nonisolated static let defaultPort = 39481
@@ -37,7 +40,13 @@ final class HostController: ObservableObject {
     @Published private(set) var opensAtLogin = false
     @Published private(set) var loginNeedsApproval = false
     @Published private(set) var port: Int
+    @Published private(set) var networks: NetworkList
+    @Published private(set) var waitingDevice: WaitingDevice?
+    @Published private(set) var logins = LoginHistory()
 
+    @Published var asksForNewDevices: Bool {
+        didSet { store(asksForNewDevices, Key.asksForNewDevices); loginGuard.setAsksForNewDevices(asksForNewDevices) }
+    }
     @Published var hideWindows: Bool { didSet { store(hideWindows, Key.hideWindows); applyWindowHiding() } }
     @Published var shareClipboard: Bool {
         didSet { store(shareClipboard, Key.clipboard); clipboard.isEnabled = shareClipboard }
@@ -61,6 +70,8 @@ final class HostController: ObservableObject {
     private let bridge: OpenUUBridge
     private let generation = HostCaptureGeneration()
     private let gate = PeerGate()
+    private let loginGuard: LoginGuard
+    private let approvalWindow = ApprovalWindow()
     private let input = InputInjector()
     private let sleep = SleepPreventer()
     private let virtualDisplay = VirtualDisplayManager()
@@ -79,7 +90,7 @@ final class HostController: ObservableObject {
     private var clientAudioEnabled = true
     private var clientMuteHost: Bool?
     private var appListRequestedSession: UInt64?
-    private var trustedBeforeSession: Set<String> = []
+    private var clientAddress: IPAddress?
     private var receivedFiles: [UInt32: [URL]] = [:]
     private var receivedFileTasks: [UInt32: Task<Void, Never>] = [:]
     private var ledgerTask: Task<Void, Never>?
@@ -89,8 +100,14 @@ final class HostController: ObservableObject {
         let settings = UserDefaults.standard
         settings.register(defaults: [
             Key.port: Self.defaultPort, Key.hideWindows: false, Key.clipboard: true,
-            Key.sound: true, Key.muteMac: true, Key.notifications: false,
+            Key.sound: true, Key.muteMac: true, Key.notifications: false, Key.asksForNewDevices: true,
         ])
+        // A saved list that can not be read is replaced by the standard one, which still has internal networks only.
+        let networks = settings.string(forKey: Key.networks).flatMap { try? NetworkList(parsing: $0) } ?? .standard
+        let asksForNewDevices = settings.bool(forKey: Key.asksForNewDevices)
+        self.networks = networks
+        self.asksForNewDevices = asksForNewDevices
+        loginGuard = LoginGuard(networks: networks, asksForNewDevices: asksForNewDevices)
         port = settings.integer(forKey: Key.port)
         hideWindows = settings.bool(forKey: Key.hideWindows)
         shareClipboard = settings.bool(forKey: Key.clipboard)
@@ -199,9 +216,11 @@ final class HostController: ObservableObject {
     func stop() async {
         guard isRunning, !isBusy else { return }
         isBusy = true
+        loginGuard.denyWaitingDevice()
         generation.advance()
         hasOpenSession = false
         clientName = nil
+        clientAddress = nil
         notifications.stop()
         clipboard.stop()
         cancelReceivedFiles()
@@ -293,6 +312,57 @@ final class HostController: ObservableObject {
         trustedPeers = peers
     }
 
+    func decide(_ device: WaitingDevice, allow: Bool) { loginGuard.decide(device, allow: allow) }
+
+    /// Returns the text of the problem, or nil if the list is saved.
+    func setNetworks(_ text: String) -> String? {
+        do {
+            let list = try NetworkList(parsing: text)
+            networks = list
+            UserDefaults.standard.set(list.entries.joined(separator: "\n"), forKey: Key.networks)
+            loginGuard.setNetworks(list)
+            OpenUULogger.shared.info("HOST", "allowed networks: \(list.entries.joined(separator: ", "))")
+            if let clientAddress, !list.contains(clientAddress) { disconnectClient() }
+            return nil
+        } catch NetworkList.Problem.notANetwork(let word) {
+            return UIText.notANetwork(word)
+        } catch NetworkList.Problem.notInternal(let word) {
+            return UIText.notInternal(word)
+        } catch {
+            return UIText.noNetworks
+        }
+    }
+
+    func clearLogins() { logins.clear() }
+
+    func openLog() {
+        LogFile.shared.write("[HOST] log opened") // makes the file if there is none
+        Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            NSWorkspace.shared.open(LogFile.url)
+        }
+    }
+
+    private func received(_ report: LoginGuard.Report) {
+        switch report {
+        case .waiting(let device):
+            waitingDevice = device
+            OpenUULogger.shared.info("HOST", "login ip=\(device.ip) name=\(device.name) result=waiting for an answer")
+            approvalWindow.show(device) { [weak self] allow in self?.decide(device, allow: allow) }
+        case .waitingEnded:
+            waitingDevice = nil
+            approvalWindow.close()
+        case .result(let result, let ip, let name):
+            // Only the first of many equal attempts goes to the log.
+            guard logins.add(result, ip: ip, name: name) else { return }
+            let line = "login ip=\(ip) name=\(name) result=\(UIText.login(result))"
+            switch result {
+            case .connected, .approved: OpenUULogger.shared.info("HOST", line)
+            default: OpenUULogger.shared.warn("HOST", line)
+            }
+        }
+    }
+
     // MARK: Permissions and login item
 
     private func refreshPermissions() {
@@ -348,6 +418,11 @@ final class HostController: ObservableObject {
         let generation = self.generation
         let gate = self.gate
         let input = self.input
+        let loginGuard = self.loginGuard
+
+        loginGuard.install { [weak self] report in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(report) } }
+        }
 
         bridge.onStatus = { @Sendable [weak self] message in
             guard let self else { return }
@@ -373,15 +448,19 @@ final class HostController: ObservableObject {
             guard let self else { return }
             let session = generation.current
             if event.type == "link_quality" {
-                // The core sends this first, before any message of the client, and again when the path changes.
-                // Second line of defence: patches/0004 already drops a peer outside the LAN before the handshake.
-                let isLocal = event.physical_lan ?? false
+                // The core sends this first, before any message of the client, and again when the address changes: a
+                // phone can move to another network in a session. `LoginGuard` checked the address of the login.
+                // `physical_lan` is not the question here: it is false for another subnet, a VLAN, and WireGuard.
+                let address = IPAddress(socketAddress: event.remote_addr ?? "")
+                let isLocal = address.map(loginGuard.allows) ?? false
+                let tier = StreamNetworkTier(rawValue: event.link_mode ?? "") ?? .lan
                 let wasOpen = gate.isOpen(session)
                 gate.set(session, open: isLocal)
                 let roundTrip = event.rtt_ms ?? 0
                 self.onMain(session) { host in
-                    guard isLocal else { return host.refuseClient() }
-                    host.capture.setLink(.lan, rttMs: roundTrip)
+                    guard isLocal else { return host.refuseClient(at: address) }
+                    host.clientAddress = address
+                    host.capture.setLink(tier, rttMs: roundTrip)
                     if !wasOpen { host.beginSession(session) }
                 }
                 return
@@ -452,14 +531,13 @@ final class HostController: ObservableObject {
 
     // MARK: Session life
 
-    /// The password or the trusted key was right. The client gets nothing until `link_quality` says it is local.
+    /// `LoginGuard` let the client in. It gets nothing until `link_quality` gives an allowed address.
     private func clientConnected(_ name: String, session: UInt64) {
         // A client can come back before its old connection times out. Keep the capture targets, but start no stream.
         capture = MultiWindowCaptureManager(replacing: capture)
         configureCapture(session: session)
         streamCount = 0
         hasOpenSession = false
-        trustedBeforeSession = Set(trustedPeers.map(\.device_id))
         clientName = name
         cancelReceivedFiles()
     }
@@ -485,19 +563,18 @@ final class HostController: ObservableObject {
         }
     }
 
-    private func refuseClient() {
-        let peer = bridge.getIdentitySnapshot()?.active_peer_id
-        OpenUULogger.shared.warn("HOST", "a device outside the local network was refused")
+    /// The client moved to a network that is not allowed.
+    private func refuseClient(at address: IPAddress?) {
+        received(.result(.otherNetwork, ip: address?.text ?? "", name: LoginGuard.clean(clientName ?? "")))
         disconnectClient()
-        // The core trusts a device at its first login. Undo that for this one.
-        if let peer, !trustedBeforeSession.contains(peer) { bridge.removeTrustedPeer(deviceID: peer) }
-        refreshTrustedPeers()
         notice = UIText.notLocal
     }
 
     private func endSession() {
+        OpenUULogger.shared.info("HOST", "session ended")
         hasOpenSession = false
         clientName = nil
+        clientAddress = nil
         updatePower()
         applyWindowHiding()
         clientAudioEnabled = true

@@ -25,6 +25,9 @@ other file without a conflict.
      window's alpha for each popover frame and drops the frames once the alpha falls below the highest alpha seen;
      the manager then takes the popover out of the window list at once. A display fix, not a network change; a
      candidate for an upstream pull request.
+  11. `0011` the app decides who may log in (`openuu_set_login_handler`). The core asks it about each address, and again
+     after a right password, before it reads or trusts anything from that device. The app can answer later, so it can ask
+     a person. Without a handler the core works as before. Also: a new address in a session is reported to the app.
 - `stubs/` : the stand-in crates. When a new upstream release calls a method that a stand-in does not have, the build
   fails with "no method named ..."; add that method to the stand-in as a call that does nothing.
 - `window-host/` : **Bismon Window Host**, the small menu bar app that is the server we release. It compiles upstream's
@@ -33,7 +36,7 @@ other file without a conflict.
   `window-host/check-network.sh` lists every connection the running app makes.
   `window-host/release.sh` makes a signed, notarized disk image; `window-host/README.md` describes the app.
 - Who may connect (patch 0004): private IPv4 on any subnet, link-local, 100.64/10 (a tailnet, or WireGuard from
-  Bismon), IPv6 unique local and link-local. mDNS stays on, for discovery on the LAN.
+  Bismon), IPv6 unique local and link-local. Bismon Window Host can narrow this with the user's list (patch 0011). mDNS stays on, for discovery on the LAN.
 - `apply.sh` : applies the patches to a tree. Run it before a build.
 - `upgrade.sh` : fetches upstream, tests the patches on the new tag, and merges it.
 - `notarize.sh` : signs the stripped OpenUU app (`build/OpenUU.app`) with the hardened runtime and notarizes it (finds

@@ -1,3 +1,4 @@
+import NetworkRules
 import SwiftUI
 
 /// The panel under the menu bar icon.
@@ -7,10 +8,33 @@ struct PanelView: View {
 
     @State private var showsPassword = false
     @State private var portDraft = HostController.defaultPort
+    @State private var networksDraft: String?
+    @State private var networksProblem: String?
 
     var body: some View {
+        // A small display has no room for the whole panel.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+        .frame(width: 340)
+        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 20)
+        .onAppear {
+            portDraft = host.port
+            showsPassword = false
+            networksDraft = nil
+            networksProblem = nil
+            host.refresh()
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             sharing
+            if let device = host.waitingDevice {
+                Divider()
+                ApprovalView(device: device) { host.decide(device, allow: $0) }
+            }
             if !host.hasAllPermissions {
                 Divider()
                 permissions
@@ -20,17 +44,15 @@ struct PanelView: View {
             Divider()
             devices
             Divider()
+            logins
+            Divider()
+            networks
+            Divider()
             options
             Divider()
             Button(UIText.quit, action: quit)
         }
         .padding(16)
-        .frame(width: 340)
-        .onAppear {
-            portDraft = host.port
-            showsPassword = false
-            host.refresh()
-        }
     }
 
     private var sharing: some View {
@@ -128,6 +150,62 @@ struct PanelView: View {
                     Spacer()
                     Button(UIText.remove) { host.removeTrustedPeer(peer) }
                 }
+            }
+            Toggle(UIText.askForNewDevices, isOn: $host.asksForNewDevices)
+            hint(UIText.askForNewDevicesHint)
+        }
+    }
+
+    private var logins: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(UIText.recentLogins).font(.headline)
+                Spacer()
+                if !host.logins.attempts.isEmpty { Button(UIText.clear) { host.clearLogins() } }
+                Button(UIText.openLog) { host.openLog() }
+            }
+            if host.logins.attempts.isEmpty { hint(UIText.noRecentLogins) }
+            ForEach(host.logins.attempts.prefix(5)) { login in
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text(login.ip).monospacedDigit().textSelection(.enabled)
+                        Text(login.name).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(login.date, format: .dateTime.day().month().hour().minute()).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    hint(UIText.login(login.result) + (login.count > 1 ? " (\(login.count)×)" : ""))
+                }
+            }
+        }
+    }
+
+    private var networks: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(UIText.allowedNetworks).font(.headline)
+                Spacer()
+                if networksDraft == nil {
+                    Button(UIText.edit) { networksDraft = host.networks.entries.joined(separator: "\n") }
+                }
+            }
+            if let draft = networksDraft {
+                TextEditor(text: Binding(get: { draft }, set: { networksDraft = $0 }))
+                    .font(.body.monospaced())
+                    .frame(height: 120)
+                if let networksProblem { hint(networksProblem).foregroundStyle(.orange) }
+                hint(UIText.allowedNetworksHint)
+                HStack {
+                    Button(UIText.reset) { networksDraft = NetworkList.standard.entries.joined(separator: "\n") }
+                    Spacer()
+                    Button(UIText.cancel) { networksDraft = nil; networksProblem = nil }
+                    Button(UIText.save) {
+                        networksProblem = host.setNetworks(draft)
+                        if networksProblem == nil { networksDraft = nil }
+                    }
+                }
+            } else {
+                hint(host.networks.entries.joined(separator: ", "))
             }
         }
     }

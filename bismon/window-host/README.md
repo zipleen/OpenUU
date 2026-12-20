@@ -12,10 +12,26 @@ nothing of OpenUU's internet code.
 - Shares the windows that you open from Bismon: picture (H.264 or HEVC), sound, keyboard, mouse, clipboard and file drops.
 - Accepts devices on internal networks only: private IPv4 on any subnet, a tailnet or WireGuard network
   (100.64.0.0/10), link-local addresses and IPv6 unique local addresses. It refuses public addresses.
+  **Allowed networks** in the panel shows this list. You can make it shorter, for example only `192.168.2.0/24` and
+  `192.168.3.0/24`, but a public network can not be added.
 - Finds devices with mDNS (Bonjour) on the local network.
 - Makes no other connections: no relay, no STUN, no hole punching, no Tailscale plug-in, no UPnP, no update check,
   no calls to OpenUU's servers. `check-network.sh` records every socket of the running app to prove it.
+- Asks on this Mac before a new device connects, also when its password is right. The device gets nothing, and is not
+  trusted, until you click Allow (within 2 minutes). On by default; **Ask before a new device connects** turns it off.
 - A new device needs the password that the app shows. Bismon confirms the host's fingerprint before it sends the password.
+
+## Who tried to connect, and the log
+
+**Recent logins** in the panel shows the last devices: address, name, time, and what happened (connected, wrong password,
+refused because of its network, and so on). Equal attempts within a minute are counted as one.
+
+**Open Log** opens `~/Library/Logs/Bismon Window Host/host.log`: logins, starts, stops and warnings. It has no passwords,
+window titles or file names. It starts again at 1 MB and keeps one older file. The system log has more detail:
+
+```bash
+log stream --predicate 'subsystem == "app.bismon.windowhost"' --level debug
+```
 
 ## Closing menus
 

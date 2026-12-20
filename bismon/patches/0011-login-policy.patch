@@ -1,0 +1,423 @@
+diff --git a/crates/openuu-core/include/openuu_core.h b/crates/openuu-core/include/openuu_core.h
+index e64e96b..21f4abe 100644
+--- a/crates/openuu-core/include/openuu_core.h
++++ b/crates/openuu-core/include/openuu_core.h
+@@ -60,6 +60,13 @@ typedef intptr_t (*OpenUUIdentityLoadCallback)(void *ctx, uint8_t *buf, size_t c
+ typedef int32_t (*OpenUUIdentitySaveCallback)(void *ctx, const uint8_t *bytes, size_t len);
+ int32_t openuu_set_identity_store(OpenUUIdentityLoadCallback load, OpenUUIdentitySaveCallback save, void *ctx);
+ 
++/// Bismon window host (patch 0011): the app decides who may log in. The events and the return values (0 = refuse,
++/// 1 = allow, 2 = wait for openuu_login_decide) are described in src/login_policy.rs. The handler runs on any thread and
++/// must return at once. Set it before the host starts; NULL removes it.
++typedef int32_t (*OpenUULoginHandler)(void *ctx, const char *event_json);
++int32_t openuu_set_login_handler(OpenUULoginHandler handler, void *ctx);
++int32_t openuu_login_decide(uint64_t id, bool allow);
++
+ OpenUURuntime *openuu_runtime_create(const char *device_name);
+ 
+ /// Create a OpenUURuntime using an explicit `config_dir` for `identity.json` (falls back to default if NULL/empty).
+diff --git a/crates/openuu-core/src/ffi.rs b/crates/openuu-core/src/ffi.rs
+index fe64eb2..a253475 100644
+--- a/crates/openuu-core/src/ffi.rs
++++ b/crates/openuu-core/src/ffi.rs
+@@ -1561,6 +1561,7 @@ fn attach_session_callbacks(
+         let mut last_transport = initial_link.link_transport;
+         let mut last_rtt = initial_link.rtt_ms;
+         let mut last_physical_lan = initial_link.physical_lan;
++        let mut last_addr = initial_link.remote_addr.clone();
+         let mut last_full_check = Instant::now();
+         let poll_interval = if monitor_video {
+             Duration::from_millis(crate::transport::RELAY_POLL_MS)
+@@ -1615,11 +1616,13 @@ fn attach_session_callbacks(
+             let rtt_diff = cur.rtt_ms.abs_diff(last_rtt);
+             if migrated || cur.link_transport != last_transport
+                 || cur.physical_lan != last_physical_lan || rtt_diff >= 8
++                || cur.remote_addr != last_addr // window host: the app checks every new address
+             {
+                 last_mode = cur.mode;
+                 last_transport = cur.link_transport;
+                 last_rtt = cur.rtt_ms;
+                 last_physical_lan = cur.physical_lan;
++                last_addr = cur.remote_addr.clone();
+                 emit_control_json(
+                     on_control,
+                     ctx,
+@@ -2286,7 +2289,7 @@ pub unsafe extern "C" fn openuu_start_host(
+                     v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
+                 }
+             };
+-            if !private_lan {
++            if !crate::login_policy::admits_address(peer_ip, private_lan) {
+                 incoming.ignore();
+                 continue;
+             }
+@@ -2304,13 +2307,13 @@ pub unsafe extern "C" fn openuu_start_host(
+             tokio::spawn(async move {
+                 let _permit = permit;
+                 let cur_id = identity_arc.lock().unwrap().clone();
+-                match tokio::time::timeout(
++                match crate::login_policy::with_limit(
+                     HOST_HANDSHAKE_TIMEOUT,
+                     accept_quinn_incoming_handshake(incoming, &cur_id, Some(&pin), &limiter),
+                 )
+                 .await
+                 {
+-                    Ok(Ok((session, mut channels, hello, verified_pk))) => {
++                    Some(Ok((session, mut channels, hello, verified_pk))) => {
+                         if !host_running.load(Ordering::SeqCst) {
+                             session.close();
+                             return;
+@@ -2359,14 +2362,14 @@ pub unsafe extern "C" fn openuu_start_host(
+                             None,
+                         );
+                     }
+-                    Ok(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
+-                    Ok(Err(e)) => {
++                    Some(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
++                    Some(Err(e)) => {
+                         let msg = format!("{e}");
+                         if !msg.contains("closed") && host_running.load(Ordering::SeqCst) {
+                             emit_status(on_status, ctx, &format!("accept error: {e}"));
+                         }
+                     }
+-                    Err(_) => {}
++                    None => {}
+                 }
+             });
+         }
+diff --git a/crates/openuu-core/src/lib.rs b/crates/openuu-core/src/lib.rs
+index 7ed3011..282170c 100644
+--- a/crates/openuu-core/src/lib.rs
++++ b/crates/openuu-core/src/lib.rs
+@@ -3,6 +3,7 @@ pub mod error;
+ pub mod ffi;
+ pub mod identity;
+ pub mod local_adb;
++pub mod login_policy;
+ pub mod protocol;
+ pub mod transport;
+ #[cfg(feature = "embedded-tsnet")]
+diff --git a/crates/openuu-core/src/login_policy.rs b/crates/openuu-core/src/login_policy.rs
+new file mode 100644
+index 0000000..8241b75
+--- /dev/null
++++ b/crates/openuu-core/src/login_policy.rs
+@@ -0,0 +1,151 @@
++//! Bismon window host (patch 0011): the app decides who may log in. Without a handler nothing changes: a peer with an
++//! internal address and the right password is let in and trusted, as upstream does.
++//!
++//! The handler gets one JSON event and may run on any thread of the core. It must return at once.
++//! - `{"event":"address","ip":..,"internal":bool}`: a packet from a new connection, before any answer. `internal` is the
++//!   rule of patch 0004. The handler can only narrow that rule: a peer that is not internal is always dropped.
++//!   Return `ALLOW` or `REFUSE`.
++//! - `{"event":"failed","ip":..,"device_name":..,"reason":"password"|"rate_limit"}`: the return value is ignored.
++//! - `{"event":"login","id":..,"ip":..,"device_id":..,"device_name":..,"trusted":bool}`: the password or the trusted key
++//!   was right. Nothing that the peer sends after its login is read yet, and it is not trusted yet. Return `ALLOW`,
++//!   `REFUSE`, or `WAIT` and call `openuu_login_decide(id, ..)` later.
++//! - `{"event":"gone","id":..}`: a login that waits has ended without a decision (peer left, or time is up).
++
++use std::collections::HashMap;
++use std::ffi::{c_void, CString};
++use std::future::Future;
++use std::net::IpAddr;
++use std::os::raw::c_char;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, RwLock};
++use std::time::Duration;
++
++use serde_json::json;
++use tokio::sync::oneshot;
++
++pub const REFUSE: i32 = 0;
++pub const ALLOW: i32 = 1;
++pub const WAIT: i32 = 2;
++
++/// How long a login waits for a person.
++const DECISION_LIMIT: Duration = Duration::from_secs(120);
++
++pub type LoginHandlerFn = unsafe extern "C" fn(ctx: *mut c_void, event_json: *const c_char) -> i32;
++
++#[derive(Clone, Copy)]
++struct Handler {
++    call: LoginHandlerFn,
++    ctx: usize,
++}
++
++static HANDLER: RwLock<Option<Handler>> = RwLock::new(None);
++static WAITING: Mutex<Option<HashMap<u64, oneshot::Sender<bool>>>> = Mutex::new(None);
++static NEXT_ID: AtomicU64 = AtomicU64::new(1);
++
++tokio::task_local! {
++    /// Set while the login of this task waits for a person.
++    static IS_WAITING: Arc<AtomicBool>;
++}
++
++/// Set it before the host starts. NULL removes it. Returns 0.
++#[no_mangle]
++pub unsafe extern "C" fn openuu_set_login_handler(call: Option<LoginHandlerFn>, ctx: *mut c_void) -> i32 {
++    *HANDLER.write().unwrap_or_else(|e| e.into_inner()) = call.map(|call| Handler { call, ctx: ctx as usize });
++    0
++}
++
++/// Answers a login for which the handler returned `WAIT`. Returns 0, or -1 if that login does not wait any more.
++#[no_mangle]
++pub extern "C" fn openuu_login_decide(id: u64, allow: bool) -> i32 {
++    let sender = waiting(|map| map.remove(&id));
++    match sender.map(|s| s.send(allow)) {
++        Some(Ok(())) => 0,
++        _ => -1,
++    }
++}
++
++fn waiting<T>(body: impl FnOnce(&mut HashMap<u64, oneshot::Sender<bool>>) -> T) -> T {
++    body(WAITING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
++}
++
++/// `None` without a handler. An event that can not be sent counts as refused.
++fn ask(event: serde_json::Value) -> Option<i32> {
++    let handler = (*HANDLER.read().unwrap_or_else(|e| e.into_inner()))?;
++    let Ok(text) = CString::new(event.to_string()) else { return Some(REFUSE) };
++    Some(unsafe { (handler.call)(handler.ctx as *mut c_void, text.as_ptr()) })
++}
++
++/// Before any handshake. `internal` is the result of patch 0004.
++pub fn admits_address(ip: IpAddr, internal: bool) -> bool {
++    let verdict = ask(json!({ "event": "address", "ip": ip.to_canonical().to_string(), "internal": internal }));
++    internal && verdict.unwrap_or(ALLOW) == ALLOW
++}
++
++pub fn login_failed(ip: &str, device_name: &str, reason: &str) {
++    ask(json!({ "event": "failed", "ip": plain(ip), "device_name": device_name, "reason": reason }));
++}
++
++/// After a right password or trusted key. `closed` ends when the peer leaves.
++pub async fn admits_login(
++    ip: &str,
++    device_id: &str,
++    device_name: &str,
++    trusted: bool,
++    closed: impl Future<Output = ()>,
++) -> bool {
++    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
++    let (tx, rx) = oneshot::channel();
++    // Before the question: the answer can come at once, on another thread.
++    waiting(|map| map.insert(id, tx));
++    let pending = Pending { id };
++    let verdict = ask(json!({
++        "event": "login", "id": id, "ip": plain(ip), "device_id": device_id, "device_name": device_name,
++        "trusted": trusted,
++    }));
++    match verdict {
++        None | Some(ALLOW) => return true,
++        Some(WAIT) => {}
++        Some(_) => return false,
++    }
++    let _ = IS_WAITING.try_with(|flag| flag.store(true, Ordering::SeqCst));
++    let decision = tokio::select! {
++        answer = rx => answer.ok(),
++        _ = closed => None,
++        _ = tokio::time::sleep(DECISION_LIMIT) => None,
++    };
++    drop(pending);
++    if decision.is_none() {
++        ask(json!({ "event": "gone", "id": id }));
++    }
++    decision.unwrap_or(false)
++}
++
++/// Forgets the question on every way out, also when the task is cancelled.
++struct Pending {
++    id: u64,
++}
++
++impl Drop for Pending {
++    fn drop(&mut self) {
++        waiting(|map| map.remove(&self.id));
++    }
++}
++
++/// The time limit of a login. A login that waits for a person has its own limit instead.
++pub async fn with_limit<T>(limit: Duration, login: impl Future<Output = T>) -> Option<T> {
++    let flag = Arc::new(AtomicBool::new(false));
++    IS_WAITING
++        .scope(Arc::clone(&flag), async move {
++            tokio::pin!(login);
++            match tokio::time::timeout(limit, &mut login).await {
++                Ok(result) => Some(result),
++                Err(_) if flag.load(Ordering::SeqCst) => Some(login.await),
++                Err(_) => None,
++            }
++        })
++        .await
++}
++
++fn plain(ip: &str) -> String {
++    ip.parse::<IpAddr>().map(|ip| ip.to_canonical().to_string()).unwrap_or_else(|_| ip.to_string())
++}
+diff --git a/crates/openuu-core/src/transport.rs b/crates/openuu-core/src/transport.rs
+index a551e8e..cbb496f 100644
+--- a/crates/openuu-core/src/transport.rs
++++ b/crates/openuu-core/src/transport.rs
+@@ -1443,6 +1443,7 @@ async fn complete_host_handshake(
+ ) -> Result<(Arc<PeerSession>, IncomingChannels, pb::Hello, Option<String>)> {
+     let mut guard = CloseOnDrop::new(backend);
+     if let Err(_wait_secs) = limiter.check_allowed(rate_limit_key) {
++        crate::login_policy::login_failed(rate_limit_key, "", "rate_limit");
+         let ack = pb::ControlEnvelope {
+             seq: 1,
+             payload: Some(pb::control_envelope::Payload::HelloAck(pb::HelloAck {
+@@ -1544,6 +1545,8 @@ async fn complete_host_handshake(
+     ctrl_tx.write_all(&encode_control(&ack)?).await?;
+ 
+     if !pin_ok {
++        let reason = if reject_rate_limited { "rate_limit" } else { "password" };
++        crate::login_policy::login_failed(rate_limit_key, &hello.device_name, reason);
+         // Flush FIN and wait briefly for the client to read the unified HelloAck rejection
+         // before tearing down QUIC, using a neutral close reason so auth failures never leak
+         // whether the device code or password was wrong (#16).
+@@ -1558,6 +1561,21 @@ async fn complete_host_handshake(
+         return Err(OpenUUError::PairingRejected(reject_reason));
+     }
+ 
++    // window host: the app may ask a person first. The answer above is sent already (the client waits only 12 s for it),
++    // but nothing more is read from the peer until the app agrees.
++    let backend = guard.backend().clone();
++    let closed = async move {
++        match backend {
++            SessionBackend::Quinn(c) => {
++                c.closed().await;
++            }
++            SessionBackend::Iroh(_) => std::future::pending().await,
++        }
++    };
++    if !crate::login_policy::admits_login(rate_limit_key, &hello.device_id, &hello.device_name, trusted, closed).await {
++        return Err(OpenUUError::PreHandshakeClosed("refused by the app".into()));
++    }
++
+     let is_web_peer = hello.os.eq_ignore_ascii_case("web");
+     let (session, channels) = spawn_session_loops(
+         guard.take(),
+diff --git a/crates/openuu-core/tests/login_policy.rs b/crates/openuu-core/tests/login_policy.rs
+new file mode 100644
+index 0000000..3d0cb14
+--- /dev/null
++++ b/crates/openuu-core/tests/login_policy.rs
+@@ -0,0 +1,118 @@
++//! Bismon window host (patch 0011). One test: the handler belongs to the whole process.
++use std::ffi::{c_void, CStr};
++use std::os::raw::c_char;
++use std::sync::atomic::{AtomicI32, Ordering};
++use std::sync::Mutex;
++use std::time::Duration;
++
++use openuu_core::identity::DeviceIdentity;
++use openuu_core::login_policy::{
++    admits_address, openuu_login_decide, openuu_set_login_handler, with_limit, ALLOW, REFUSE, WAIT,
++};
++use openuu_core::transport::{accept_client_session, bind_host_endpoint, connect_to_host};
++use serde_json::Value;
++
++static VERDICT: AtomicI32 = AtomicI32::new(ALLOW);
++static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
++
++unsafe extern "C" fn handler(_: *mut c_void, json: *const c_char) -> i32 {
++    EVENTS.lock().unwrap().push(serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap());
++    VERDICT.load(Ordering::SeqCst)
++}
++
++fn take(kind: &str) -> Vec<Value> {
++    let mut events = EVENTS.lock().unwrap();
++    let (found, rest) = events.drain(..).partition(|e| e["event"] == kind);
++    *events = rest;
++    found
++}
++
++async fn next(kind: &str) -> Value {
++    for _ in 0..300 {
++        if let Some(event) = take(kind).pop() {
++            return event;
++        }
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++    panic!("no event {kind}");
++}
++
++/// One login on loopback. `limit` is the time limit of the host. True: the host let the client in.
++async fn log_in(pin: &'static str, limit: Duration, leave: bool) -> tokio::task::JoinHandle<bool> {
++    let host = DeviceIdentity::ephemeral("Host").unwrap();
++    let client = DeviceIdentity::ephemeral("Phone").unwrap();
++    let endpoint = bind_host_endpoint(&host, "127.0.0.1:0".parse().unwrap()).unwrap();
++    let address = endpoint.local_addr().unwrap();
++    let task = tokio::spawn(async move {
++        let login = accept_client_session(&endpoint, &host, Some("ABCD2345"));
++        matches!(with_limit(limit, login).await, Some(Ok(_)))
++    });
++    tokio::spawn(async move {
++        let session = connect_to_host(&client, address, pin).await;
++        if !leave {
++            tokio::time::sleep(Duration::from_secs(5)).await;
++        }
++        if let Ok((session, _, _)) = &session {
++            session.close();
++        }
++    });
++    task
++}
++
++#[tokio::test(flavor = "multi_thread")]
++async fn the_app_decides_who_may_log_in() {
++    let limit = Duration::from_secs(5);
++    let internal = "192.168.3.5".parse().unwrap();
++
++    // Without a handler: the rule of patch 0004, and every right password is let in.
++    assert!(admits_address(internal, true));
++    assert!(!admits_address("8.8.8.8".parse().unwrap(), false));
++    assert!(log_in("ABCD2345", limit, false).await.await.unwrap());
++
++    unsafe { openuu_set_login_handler(Some(handler), std::ptr::null_mut()) };
++
++    // The handler can narrow the address rule, never widen it.
++    assert!(admits_address(internal, true));
++    assert!(!admits_address("8.8.8.8".parse().unwrap(), false));
++    VERDICT.store(REFUSE, Ordering::SeqCst);
++    assert!(!admits_address("::ffff:192.168.3.5".parse().unwrap(), true));
++    let addresses = take("address");
++    assert_eq!(addresses[1]["internal"], false);
++    assert_eq!(addresses[2]["ip"], "192.168.3.5");
++
++    // Refused at once.
++    assert!(!log_in("ABCD2345", limit, false).await.await.unwrap());
++    let login = next("login").await;
++    assert_eq!((&login["ip"], &login["device_name"], &login["trusted"]), (&"127.0.0.1".into(), &"Phone".into(), &false.into()));
++
++    // A wrong password never asks.
++    VERDICT.store(WAIT, Ordering::SeqCst);
++    EVENTS.lock().unwrap().clear();
++    assert!(!log_in("WRONG234", limit, false).await.await.unwrap());
++    let events = std::mem::take(&mut *EVENTS.lock().unwrap());
++    assert!(events.iter().all(|e| e["event"] != "login"));
++    let failed = events.iter().find(|e| e["event"] == "failed").unwrap();
++    assert_eq!((&failed["ip"], &failed["reason"]), (&"127.0.0.1".into(), &"password".into()));
++
++    // Waits longer than the time limit of a login, then yes.
++    let task = log_in("ABCD2345", Duration::from_millis(600), false).await;
++    let id = next("login").await["id"].as_u64().unwrap();
++    tokio::time::sleep(Duration::from_millis(900)).await;
++    assert!(!task.is_finished());
++    assert_eq!(openuu_login_decide(id, true), 0);
++    assert!(task.await.unwrap());
++    assert_eq!(openuu_login_decide(id, true), -1);
++
++    // No.
++    let task = log_in("ABCD2345", limit, false).await;
++    let id = next("login").await["id"].as_u64().unwrap();
++    assert_eq!(openuu_login_decide(id, false), 0);
++    assert!(!task.await.unwrap());
++
++    // The client leaves before the answer: not let in, and the app hears of it.
++    let task = log_in("ABCD2345", limit, true).await;
++    let id = next("login").await["id"].as_u64().unwrap();
++    assert!(!task.await.unwrap());
++    assert_eq!(next("gone").await["id"], id);
++    assert_eq!(openuu_login_decide(id, true), -1);
++}
