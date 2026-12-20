@@ -5,21 +5,22 @@ import SwiftUI
 struct PanelView: View {
     @ObservedObject var host: HostController
     let quit: () -> Void
+    /// The height of the whole content, at first and after each change.
+    let resized: (CGFloat) -> Void
+
+    static let width: CGFloat = 340
 
     @State private var showsPassword = false
     @State private var portDraft = HostController.defaultPort
-    @State private var contentHeight: CGFloat = 600
     @State private var networksDraft: String?
     @State private var networksProblem: String?
 
     var body: some View {
-        // The window of a menu bar item takes the size of its content, and a scroll view alone has no height. So it gets
-        // the height of the content, or of the display if that is smaller.
-        ScrollView {
-            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        ScrollView { // for a display that is too small for the whole panel
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resized($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 340, height: min(contentHeight, (NSScreen.main?.visibleFrame.height ?? 900) - 20))
+        .frame(width: Self.width)
         .onAppear {
             portDraft = host.port
             showsPassword = false
